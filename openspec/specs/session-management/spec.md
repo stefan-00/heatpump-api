@@ -22,14 +22,15 @@ The service SHALL authenticate with the HPM-800B7F web UI using a two-step login
 ### Requirement: Pass session on every request
 The service SHALL append `sessionid=<value>` as a URL query parameter to every HTTP request sent to the heatpump web UI. The session token SHALL NOT be sent as a cookie or HTTP header.
 
-Requests SHALL declare whether they may be transparently retried after a re-authentication. Requests whose correctness depends on the device's current WEB-RC navigation position — all `menue.rsp` navigation steps, `info.rsp` range reads, and `execset.rsp` writes — SHALL opt out of transparent retry, because a re-authentication resets that position and the resent request would then address a different parameter. Retry-eligible requests (the stateless `v*.rsp` status pages) retain the existing retry-once behaviour.
-
 #### Scenario: Authenticated request is made
 - **WHEN** the client sends any request to the heatpump (status read, parameter set, etc.)
 - **THEN** the request URL includes `?sessionid=<stored_value>` or `&sessionid=<stored_value>` appended to whatever other parameters are present
 
+### Requirement: Opt navigation-dependent requests out of transparent retry
+Requests SHALL declare whether they may be transparently retried after a re-authentication. Requests whose correctness depends on the device's current WEB-RC navigation position — all `menue.rsp` navigation steps, `info.rsp` range reads, and `execset.rsp` writes — SHALL opt out of transparent retry, because a re-authentication resets that position and the resent request would then address a different parameter.
+
 #### Scenario: Session expires mid-operation on a retry-eligible request
-- **WHEN** a retry-eligible proxied request to the web UI returns a 302 redirect to the entry/login page (`enter.rsp` or `login.rsp`) or an HTTP 401
+- **WHEN** a retry-eligible proxied request (the stateless `v*.rsp` status pages, which retain the existing retry-once behaviour) to the web UI returns a 302 redirect to the entry/login page (`enter.rsp` or `login.rsp`) or an HTTP 401
 - **THEN** the service re-authenticates using the two-step flow, stores the new `sessionid`, retries the original request exactly once, and returns the result to the caller
 
 #### Scenario: Session expires mid-operation on a navigation-dependent request
@@ -49,15 +50,24 @@ The service SHALL maintain at most one active session at a time. Concurrent requ
 
 ### Requirement: Elevate session to WEB-RC access level 3 after login
 After every successful login, the service SHALL:
-1. Send `GET /webfb.rsp?sessionid=SID` to initialise the server-side code-entry form state (mandatory — omitting this step causes the subsequent POST to return 302 but leaves the session unelevated)
+1. Send `GET /webfb.rsp?sessionid=SID` to initialise the server-side code-entry form state (mandatory)
 2. Immediately POST to `/getcode.rsp` with `code=4444`, `Set=OK`, `branchnr=1`, `level=0`, and `sessionid` in the **POST body**
 3. Follow the 302 redirect by GETting the URL from the `Location` header as-is — do NOT append `sessionid` again, as the redirect URL already contains it
-
-Elevation SHALL be considered complete only when the redirect is followed. Elevation SHALL be retried as part of every re-authentication cycle.
 
 #### Scenario: Elevation succeeds on startup
 - **WHEN** the service logs in successfully
 - **THEN** it immediately POSTs the elevation code and GETs the redirect target; the session is then ready for both standard and WEB-RC operations
+
+#### Scenario: Code-entry form not initialised
+- **WHEN** the `POST /getcode.rsp` is sent without first sending `GET /webfb.rsp`
+- **THEN** the device returns 302 but leaves the session unelevated, which is why the `GET /webfb.rsp` step is mandatory
+
+### Requirement: Complete elevation on every login and re-authentication
+Elevation SHALL be considered complete only when the redirect is followed. Elevation SHALL be retried as part of every re-authentication cycle.
+
+#### Scenario: Elevation is incomplete until the redirect is followed
+- **WHEN** the `POST /getcode.rsp` has returned its 302 but the `Location` URL has not yet been fetched
+- **THEN** the session SHALL NOT be treated as elevated
 
 #### Scenario: Session re-authentication includes re-elevation
 - **WHEN** a WEB-RC request triggers session re-authentication due to an expired session
@@ -66,10 +76,6 @@ Elevation SHALL be considered complete only when the redirect is followed. Eleva
 ### Requirement: Re-establish WEB-RC navigation context before each operation
 The WEB-RC server maintains a per-session navigation stack. Before any WEB-RC read or write, the service SHALL navigate the full path from the WEB-RC root to the target page by GETting each ancestor `menue.rsp` step in order. The root SHALL always be reset to `branchnr=1&level=0` before traversing the path.
 
-Because HC1 and HC2 expose identical child menu labels (`setpoints`, `function`, `setpoint limitation`), label matching alone cannot detect a walk that has drifted into the wrong circuit's subtree. Navigation SHALL therefore confirm the identity of the page it landed on before the caller uses it, for reads as well as writes.
-
-An operation whose navigation or subsequent device interaction fails because the session expired SHALL be retried once in full — re-running the navigation from root before acting — rather than resending any individual request. Retry SHALL apply only to session-expiry failures and SHALL NOT apply to page-identity verification failures.
-
 #### Scenario: Read HC2 setpoints after navigating to HC1
 - **WHEN** a request for HC2 setpoints follows a request that left the server in HC1 context
 - **THEN** the service resets to level=0 and re-navigates the full HC2 path before fetching the setpoints page, returning correct HC2 data
@@ -77,6 +83,16 @@ An operation whose navigation or subsequent device interaction fails because the
 #### Scenario: Write setpoint requires full path traversal
 - **WHEN** `execset.rsp` is called to update a setpoint
 - **THEN** the service has already traversed the full navigation path to the setpoints page in the current request, so the server-side context matches the `branchnr` and `level` values in the write POST
+
+### Requirement: Confirm the landed page before reads and writes
+Navigation SHALL confirm the identity of the page it landed on before the caller uses it, for reads as well as writes. Because HC1 and HC2 expose identical child menu labels (`setpoints`, `function`, `setpoint limitation`), label matching alone cannot detect a walk that has drifted into the wrong circuit's subtree.
+
+#### Scenario: Read is confirmed as well as write
+- **WHEN** navigation for a read-only request completes
+- **THEN** the service confirms the landed page's identity before returning any values from it
+
+### Requirement: Retry a session-expired WEB-RC operation in full
+An operation whose navigation or subsequent device interaction fails because the session expired SHALL be retried once in full — re-running the navigation from root before acting — rather than resending any individual request. Retry SHALL apply only to session-expiry failures and SHALL NOT apply to page-identity verification failures.
 
 #### Scenario: Session expires during navigation
 - **WHEN** the session expires part-way through a navigation walk
@@ -90,7 +106,7 @@ An operation whose navigation or subsequent device interaction fails because the
 
 The service SHALL apply an explicit, configurable timeout to every request sent to the heatpump web UI, and SHALL retry transient transport failures a bounded number of times with backoff before surfacing an error. This defines the "retry policy" referenced by the login and proxied-request flows.
 
-The timeout SHALL default to a read/overall budget of 15 seconds with a connect budget of 5 seconds, replacing the HTTP client library's short default. The read/overall budget SHALL be configurable (via the `request_timeout` add-on option or `HEATPUMP_TIMEOUT` environment variable). Transient transport errors (connection refused, read timeout, protocol errors) SHALL be retried up to 2 additional times with linear backoff before being raised; the connect budget SHALL remain short so a genuinely unreachable host fails fast. A transport failure that the HTTP stack surfaces as a non-`RequestError` exception — specifically an `AttributeError` raised when a connection breaks during establishment — SHALL be treated the same as a transient transport error: retried within the budget and, if unresolved, wrapped so it surfaces to the caller as a 502 rather than an unhandled 500.
+Transient transport errors (connection refused, read timeout, protocol errors) SHALL be retried up to 2 additional times with linear backoff before being raised.
 
 #### Scenario: Transient transport error is retried and succeeds
 - **WHEN** a proxied request to the heatpump fails with a transport error (e.g. read timeout) but a subsequent attempt succeeds
@@ -100,25 +116,34 @@ The timeout SHALL default to a read/overall budget of 15 seconds with a connect 
 - **WHEN** a proxied request fails with a transport error on the initial attempt and all retries
 - **THEN** the service raises the error to the caller as a 502 and logs the underlying exception using its `repr()` so empty-message transport errors remain identifiable
 
-#### Scenario: Broken-connection AttributeError is treated as a transport error
-- **WHEN** the underlying HTTP stack raises a non-`RequestError` exception caused by a connection breaking during establishment (the httpcore/anyio `'NoneType' object has no attribute 'getpeername'` `AttributeError`)
-- **THEN** the service retries it within the transport-error budget and, if it persists, wraps it as a transport error so the caller receives a 502 — never an unhandled 500
+### Requirement: Default and configure the request timeout
+The timeout SHALL default to a read/overall budget of 15 seconds with a connect budget of 5 seconds, replacing the HTTP client library's short default. The read/overall budget SHALL be configurable (via the `request_timeout` add-on option or `HEATPUMP_TIMEOUT` environment variable); the connect budget SHALL remain short so a genuinely unreachable host fails fast.
 
 #### Scenario: Request timeout is configurable
 - **WHEN** a `request_timeout` value is supplied via the add-on option or the `HEATPUMP_TIMEOUT` environment variable
 - **THEN** the HTTP client uses that value as its read/overall timeout, defaulting to 15 seconds when unset, with a fixed 5-second connect timeout
 
+### Requirement: Treat a broken-connection AttributeError as a transport error
+A transport failure that the HTTP stack surfaces as a non-`RequestError` exception — specifically an `AttributeError` raised when a connection breaks during establishment — SHALL be treated the same as a transient transport error: retried within the budget and, if unresolved, wrapped so it surfaces to the caller as a 502 rather than an unhandled 500.
+
+#### Scenario: Broken-connection AttributeError is treated as a transport error
+- **WHEN** the underlying HTTP stack raises a non-`RequestError` exception caused by a connection breaking during establishment (the httpcore/anyio `'NoneType' object has no attribute 'getpeername'` `AttributeError`)
+- **THEN** the service retries it within the transport-error budget and, if it persists, wraps it as a transport error so the caller receives a 502 — never an unhandled 500
+
 ### Requirement: Serialise WEB-RC navigation across circuits
 
 The HPM web server maintains a single per-session, stateful navigation context. The service SHALL serialise **all** requests to the device through a single lock — WEB-RC navigation, `info.rsp` range reads, `execset.rsp` writes, and the `v*.rsp` status view pages alike — so that no request can interleave with another operation on the shared session.
 
-Serialisation SHALL be determined by the fact that a request shares the session, not by whether it is a WEB-RC request. In particular, status reads SHALL hold the lock for the whole set of view-page fetches they perform, because a status read that interleaves between a verified navigation and its dependent writes causes those writes to land on the wrong parameter.
-
-Within a single status read, the individual view-page fetches MAY proceed concurrently with each other, since they perform no navigation.
+Serialisation SHALL be determined by the fact that a request shares the session, not by whether it is a WEB-RC request.
 
 #### Scenario: Concurrent HC1 and HC2 navigation does not interleave
 - **WHEN** requests that navigate to HC1 and HC2 WEB-RC pages arrive concurrently
 - **THEN** the service serialises them through one lock, so each navigation re-establishes its full path from root without the other corrupting the shared session context, and each returns data for the correct circuit
+
+### Requirement: Hold the device lock for a whole status read
+Status reads SHALL hold the lock for the whole set of view-page fetches they perform, because a status read that interleaves between a verified navigation and its dependent writes causes those writes to land on the wrong parameter.
+
+Within a single status read, the individual view-page fetches MAY proceed concurrently with each other, since they perform no navigation.
 
 #### Scenario: Status read does not interleave with a write operation
 - **WHEN** a status read is requested while a WEB-RC write operation is between its navigation and its `execset` writes
@@ -146,48 +171,57 @@ The HPM session pool is small and sessions are long-lived (no idle expiry observ
 
 ### Requirement: Circuit-break repeated transport failures
 
-When the HPM session pool is exhausted the device accepts TCP connections but drops them mid-read, and retrying only hammers it further — preventing the pool from draining. The service SHALL track consecutive transport failures and, once they reach a bounded threshold, open a circuit breaker that fails subsequent requests fast (HTTP 503) for a cooldown window instead of contacting the device. A successful request SHALL reset the breaker. The threshold SHALL be 5 consecutive failures and the cooldown SHALL be 30 seconds.
+The service SHALL track consecutive transport failures and, once they reach a bounded threshold, open a circuit breaker that fails subsequent requests fast (HTTP 503) for a cooldown window instead of contacting the device. The threshold SHALL be 5 consecutive failures and the cooldown SHALL be 30 seconds.
+
+When the HPM session pool is exhausted the device accepts TCP connections but drops them mid-read, and retrying only hammers it further — preventing the pool from draining.
 
 #### Scenario: Breaker opens after repeated failures
 - **WHEN** consecutive transport failures (including failed re-authentication) reach the threshold
 - **THEN** the breaker opens and further requests return HTTP 503 immediately, without contacting the device, until the cooldown elapses
 
-#### Scenario: Breaker resets on success
-- **WHEN** a request succeeds (the device responds)
-- **THEN** the consecutive-failure count resets to zero and the breaker is closed
-
 #### Scenario: Cooldown elapses
 - **WHEN** the cooldown window has passed since the breaker opened
 - **THEN** the next request is attempted against the device again rather than failing fast
+
+### Requirement: Reset the circuit breaker on success
+A successful request SHALL reset the breaker.
+
+#### Scenario: Breaker resets on success
+- **WHEN** a request succeeds (the device responds)
+- **THEN** the consecutive-failure count resets to zero and the breaker is closed
 
 ### Requirement: Verify the landed WEB-RC page identity after navigation
 
 After completing a navigation path, the service SHALL parse the page's self-identifying title row and SHALL confirm it matches the intended target before the page is read from or written to.
 
 Every WEB-RC page renders a self-identifying title as the first row of its `<!-- start_mainpane -->`
-block (for example `heatCirc1 setpoints`, `heatCirc2 F-SP.limit`). Because `(branchnr, level)`
-coordinates collide across circuits — HC1 and HC2 setpoints pages are both `(bn=2, lv=4)`, and both
-setpoint-limitation pages are both `(bn=2, lv=5)` — this title is the only evidence of which page a
-navigation actually reached.
-
-Matching SHALL be case-insensitive and SHALL require both a circuit marker (`heatcirc1` or `heatcirc2`) and a page
-marker (`setpoints` or `f-sp.limit`) to be present, rather than exact equality with a full string, so
-that cosmetic firmware differences do not reject valid pages.
-
-When the title does not match, the service SHALL NOT read values from or write values to the page. It
-SHALL log the observed title at WARNING level and SHALL surface a 502 error.
+block. Because `(branchnr, level)` coordinates collide across circuits, this title is the only
+evidence of which page a navigation actually reached.
 
 #### Scenario: Navigation reaches the intended page
 - **WHEN** the service navigates the HC2 setpoint-limitation path and the landed page's title row is `heatCirc2 F-SP.limit`
 - **THEN** verification passes and the operation proceeds
 
-#### Scenario: Navigation drifts to the wrong circuit
-- **WHEN** the service navigates intending HC2 setpoints but the landed page's title row is `heatCirc1 setpoints`
-- **THEN** the service SHALL NOT write to or return values from that page, SHALL log the observed title at WARNING level, and SHALL return 502
+#### Scenario: Coordinates cannot tell the circuits apart
+- **WHEN** navigation lands on a setpoints page, which is `(bn=2, lv=4)` for both HC1 and HC2, or on a setpoint-limitation page, which is `(bn=2, lv=5)` for both
+- **THEN** only the title row (`heatCirc1 setpoints`, `heatCirc2 setpoints`, `heatCirc1 F-SP.limit`, `heatCirc2 F-SP.limit`) identifies which circuit's page was reached, so the service verifies the title rather than the coordinates
+
+### Requirement: Match the page title by circuit and page marker
+Matching SHALL be case-insensitive and SHALL require both a circuit marker (`heatcirc1` or `heatcirc2`) and a page
+marker (`setpoints` or `f-sp.limit`) to be present, rather than exact equality with a full string, so
+that cosmetic firmware differences do not reject valid pages.
 
 #### Scenario: Navigation drifts to the wrong page within the correct circuit
 - **WHEN** the service navigates intending the HC2 setpoint-limitation page but the landed page's title row is `heatCirc2 setpoints`
 - **THEN** verification fails and the service returns 502 without issuing any write
+
+### Requirement: Refuse a page whose title does not match
+When the title does not match, the service SHALL NOT read values from or write values to the page. It
+SHALL log the observed title at WARNING level and SHALL surface a 502 error.
+
+#### Scenario: Navigation drifts to the wrong circuit
+- **WHEN** the service navigates intending HC2 setpoints but the landed page's title row is `heatCirc1 setpoints`
+- **THEN** the service SHALL NOT write to or return values from that page, SHALL log the observed title at WARNING level, and SHALL return 502
 
 #### Scenario: Title row is absent or unparseable
 - **WHEN** the landed page contains no parseable mainpane title row
@@ -196,10 +230,6 @@ SHALL log the observed title at WARNING level and SHALL surface a 502 error.
 ### Requirement: Guard the window between navigation and write with the session generation
 
 Each WEB-RC operation SHALL capture the session generation after its navigation completes and SHALL confirm the generation is unchanged immediately before **each** `execset` request it issues.
-
-A re-authentication resets the device's navigation position to root without restoring the previous
-path, so any `(branchnr, level)` write issued afterwards is misaddressed. The service SHALL maintain a
-monotonically increasing session generation counter that increments on every successful login.
 
 Where an operation writes several parameters in sequence, the check SHALL be repeated before every
 individual write, not only before the first.
@@ -215,6 +245,16 @@ request against the stale navigation context.
 - **WHEN** the session is re-authenticated after `maxFl` is written but before `minFl` is written
 - **THEN** the service SHALL NOT issue the `minFl` or `active` writes against the stale context, and SHALL restart the operation from navigation or surface an error
 
+### Requirement: Maintain a session generation counter
+The service SHALL maintain a monotonically increasing session generation counter that increments on every successful login.
+
+A re-authentication resets the device's navigation position to root without restoring the previous
+path, so any `(branchnr, level)` write issued afterwards is misaddressed.
+
+#### Scenario: Login advances the generation
+- **WHEN** a login succeeds, at startup or during re-authentication
+- **THEN** the session generation is incremented, so any operation that captured the previous value can detect the change
+
 ### Requirement: Re-confirm page identity immediately before writing
 
 Before issuing the first `execset` of an operation, the service SHALL re-select the target page at its own `(branchnr, level)` coordinates and SHALL re-confirm the page title identifies the intended circuit and page.
@@ -223,11 +263,12 @@ Verifying navigation only at the point it completes cannot protect against anyth
 session afterwards — which is how the 2026-08-13 leak happened, with a status poll landing between the
 range reads and the writes.
 
-If the re-confirmation fails, the service SHALL NOT issue any write and SHALL surface a 502.
-
 #### Scenario: Position intact between navigation and write
 - **WHEN** nothing has disturbed the session since navigation completed
 - **THEN** re-selecting the target coordinates returns the same page, the title matches, and the write proceeds
+
+### Requirement: Abort the write when re-confirmation fails
+If the re-confirmation fails, the service SHALL NOT issue any write and SHALL surface a 502.
 
 #### Scenario: Position disturbed between navigation and write
 - **WHEN** the device's navigation position has moved since navigation completed
