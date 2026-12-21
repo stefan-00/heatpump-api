@@ -113,7 +113,10 @@ so its history stays in one series.
 take the stop's time from the frequency series and read the five series over ±5
 minutes around it. HA writes only on change, so a code that never changed simply
 has no point in the window. Numeric-looking codes are stored as numbers in the
-`value` field (`04` → 4); anything else lands in the `state` string field.
+`value` field (`04` → 4); anything else lands in the `state` string field. Having no unit, each
+is its own measurement named after the entity (`sensor.heatpump_op_status_code`,
+`binary_sensor.heatpump_warning`), hence `FROM /.*/` below. First recorded
+2026-12-21 17:33, all at their normal values.
 
 ```sql
 SELECT "value" FROM "Hz" WHERE "entity_id" = 'heatpump_frequency' AND time > now() - 1d
