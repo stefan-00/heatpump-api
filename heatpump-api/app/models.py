@@ -26,6 +26,15 @@ class HeatPumpUnit(BaseModel):
     tank_heating: bool | None = None
     electric_heater: bool | None = None
     booster_heater: bool | None = None
+    # Stat-Warning (id 123): the Aquarea's warning flag, read alongside the
+    # heaters. Watched for the protective stops that precede an F25 latch.
+    warning: bool | None = None
+    # From the WEB-RC status page (heatp.1 status), not a view page; all None
+    # when that page could not be read. Codes are raw strings ('04', '00').
+    bus_status: str | None = None
+    trouble_indication: str | None = None
+    op_status_code: str | None = None
+    trouble_status_code: str | None = None
 
 
 class HeatingCircuit(BaseModel):

@@ -171,6 +171,31 @@ rest:
         availability: "{{ value_json is defined and value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.heat_demand is defined and value_json.heat_pump.heat_demand is not none }}"
         value_template: "{{ value_json.heat_pump.heat_demand if (value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.heat_demand is defined) else none }}"
 
+      # The heat pump's own status page (MCR-BMS > heat source > heat pump 1 >
+      # status), read by navigation on every poll. Recorded to catch what the
+      # unit reports at a protective stop. The codes are raw strings and have
+      # no unit, so they must not get a numeric state_class. ("trouble" from
+      # the same page is "Heatpump Operating State" above.)
+      - name: "Heatpump Bus Status"
+        unique_id: heatpump_hp_bus_status
+        availability: "{{ value_json is defined and value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.bus_status is defined and value_json.heat_pump.bus_status is not none }}"
+        value_template: "{{ value_json.heat_pump.bus_status if (value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.bus_status is defined) else none }}"
+
+      - name: "Heatpump Trouble Indication"
+        unique_id: heatpump_hp_trouble_indication
+        availability: "{{ value_json is defined and value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.trouble_indication is defined and value_json.heat_pump.trouble_indication is not none }}"
+        value_template: "{{ value_json.heat_pump.trouble_indication if (value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.trouble_indication is defined) else none }}"
+
+      - name: "Heatpump Op Status Code"
+        unique_id: heatpump_hp_op_status_code
+        availability: "{{ value_json is defined and value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.op_status_code is defined and value_json.heat_pump.op_status_code is not none }}"
+        value_template: "{{ value_json.heat_pump.op_status_code if (value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.op_status_code is defined) else none }}"
+
+      - name: "Heatpump Trouble Status Code"
+        unique_id: heatpump_hp_trouble_status_code
+        availability: "{{ value_json is defined and value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.trouble_status_code is defined and value_json.heat_pump.trouble_status_code is not none }}"
+        value_template: "{{ value_json.heat_pump.trouble_status_code if (value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.trouble_status_code is defined) else none }}"
+
       - name: "Heatpump Buffer Temperature"
         unique_id: heatpump_buffer_temp
         availability: "{{ value_json is defined and value_json.buffer is defined and value_json.buffer is not none and value_json.buffer.temp is defined and value_json.buffer.temp is not none }}"
@@ -269,6 +294,14 @@ rest:
         unique_id: heatpump_hp_booster_heater
         availability: "{{ value_json is defined and value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.booster_heater is defined and value_json.heat_pump.booster_heater is not none }}"
         value_template: "{{ 'ON' if value_json.heat_pump.booster_heater else 'OFF' }}"
+
+      # The Aquarea's own warning flag (v21 Stat-Warning). Recorded to catch
+      # whatever the unit reports at a protective stop, before F25 latches.
+      - name: "Heatpump Warning"
+        unique_id: heatpump_hp_warning
+        device_class: problem
+        availability: "{{ value_json is defined and value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.warning is defined and value_json.heat_pump.warning is not none }}"
+        value_template: "{{ 'ON' if value_json.heat_pump.warning else 'OFF' }}"
 
   # HC1 setpoints — room setpoints per timer period: occupation times OT1–OT4,
   # non-occupation time (NO) and special non-occupation time (SNOT, holiday).

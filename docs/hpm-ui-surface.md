@@ -49,12 +49,12 @@ v0.rsp  ────────────────────────
 | 120 | Electric heater active | `off` | bool | ✓ `heat_pump.electric_heater` |
 | 121 | Booster active | `off` | bool | ✓ `heat_pump.booster_heater` |
 | 124 | Defrost active | `off` | bool | ✓ `heat_pump.defrost` |
-| 123 | Warning active | `off` | bool | — |
+| 123 | Warning active (`Stat-Warning`, `6.6.19`) | `off` | bool | ✓ `heat_pump.warning` |
 | 128 | Electric heat energy | `9 kW` | int | — (configured capacity) |
 | 127 | Service mode | `off` | bool | — |
-| 87  | HP state | `Blocked / off` | str | — |
-| 88  | Operating state | `normal` | str | ✓ `heat_pump.operating_state` |
-| 89  | Heat demand | `no demand` / `dem. HC2` | str | ✓ `heat_pump.heat_demand` |
+| 87  | HP state (`opStatus`, `6.6.1`) | `Blocked / off` / `nom. oper.` | str | — |
+| 88  | **Trouble** (`trouble`, `6.6.2`) | `normal` | str | ✓ `heat_pump.operating_state` — misnamed, see below |
+| 89  | Heat demand (`source`, `6.6.3`) | `no demand` / `dem. HC2` | str | ✓ `heat_pump.heat_demand` |
 | 109 | HC setpoint sent to the HP | `42 °C` | float | ✓ `heat_pump.hc_setpoint` |
 | 110 | DHW setpoint sent to the HP | `2 °C` | float | ✓ `heat_pump.dhw_setpoint` |
 
@@ -73,6 +73,52 @@ run matches a ~10 kW step in the house's consumption that nothing else explains.
 coincided with id 124 (`Stat-Defrost`), at 0–2 °C outdoors — the service manual (§12.9.1)
 has the heater operate during deice regardless of `OutTOn −10 °C` — and it never read `on`
 outside a defrost.
+
+
+### Heat pump status page — WEB-RC menu 2.2.1.4 (`heatp.1 status`)
+
+Four of the heat pump's status values are on no view page:
+`busStat`, `troubInd`, `opStatCode` and `trbStatCode`. They are only on the WEB-RC
+page `MCR-BMS → heat source → heat pump 1 → status`, reached by walking `menue.rsp`
+from the root by label (positions on 2026-12-21: `(2,1)`, `(2,2)`, `(1,3)`, `(4,4)`).
+Its title row reads `heatp.1 status` and its header `Menu 2.2.1.4.x`. Each value is a row
+`<a href="info.rsp?branchnr=N&level=4">LABEL   value</a>`, N = 1..23, with no
+parameter id. The rows are `opStatus`, `trouble`, `source`, `busStat`, `troubInd`,
+`opStatCode`, `trbStatCode`, then the same `OP-*` / `Stat-*` / `Errorcode` / `Freq` /
+`ServiceOP` / `StatEHeat` values as v21, and finally `auto`, `Quiet`, `ExtSwOff`.
+The status poll reads it on every call, inside the device lock
+(`_read_hp1_status_page` in `client.py`).
+
+| Row | Label | Normal value | API |
+|-----|-------|--------------|-----|
+| 4 | `busStat` | `no error` | ✓ `heat_pump.bus_status` |
+| 5 | `troubInd` | `normal` | ✓ `heat_pump.trouble_indication` |
+| 6 | `opStatCode` | `00` off/blocked (2025 dump); `04` running at 63 Hz on HC1 demand (2026-12-21) | ✓ `heat_pump.op_status_code` (raw string) |
+| 7 | `trbStatCode` | `00` | ✓ `heat_pump.trouble_status_code` (raw string) |
+
+**Not reachable any other way.** v21's parameter paths run `6.6.1`–`6.6.24` with gaps at
+`.8`, `.9`, `.12`, `.15` and `.18`, which is where these rows would sit, but
+`vinfo.rsp` returns an empty page for every gap, at basic and at level-3 access
+(probed 2026-12-21). `vinfo.rsp` resolves a parameter by its **path**, not its id:
+`id=90:6.6.4` returns `setpointHC`, which is id 109.
+
+**`trouble` is id 88.** The API has exposed it since 2026-09-25 as
+`heat_pump.operating_state` (HA `sensor.heatpump_operating_state`), so it is
+already in InfluxDB; `vinfo.rsp` labels `6.6.2` `trouble`. The field keeps its name
+so its history stays in one series.
+
+**Watching a protective stop.** A stop is `heatpump_frequency` dropping to 0 while
+`binary_sensor.heatpump_on` is `on`, `heatpump_heat_demand` reads `dem. HC…`, and
+`binary_sensor.heatpump_defrost` is `off`. To see whether anything here reports it,
+take the stop's time from the frequency series and read the five series over ±5
+minutes around it. HA writes only on change, so a code that never changed simply
+has no point in the window. Numeric-looking codes are stored as numbers in the
+`value` field (`04` → 4); anything else lands in the `state` string field.
+
+```sql
+SELECT "value" FROM "Hz" WHERE "entity_id" = 'heatpump_frequency' AND time > now() - 1d
+SELECT * FROM /.*/ WHERE "entity_id" =~ /^heatpump_(warning|bus_status|trouble_indication|op_status_code|trouble_status_code|operating_state|error_code)$/ AND time > now() - 1d
+```
 
 
 ## Heating circuit 1 (floor heating) — v30.rsp

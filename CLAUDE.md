@@ -27,7 +27,8 @@ heatpump-api/          # application code
     main.py            # FastAPI app, lifespan, health endpoint
     config.py          # reads /data/options.json or env vars
     session.py         # HPM auth + session management (SessionManager)
-    client.py          # HPM requests: SystemStatus reads, WEB-RC setpoint reads/writes (HeatpumpClient)
+    client.py          # HPM requests: SystemStatus reads (view pages + the WEB-RC
+                       #   heat pump status page), WEB-RC setpoint reads/writes (HeatpumpClient)
     parsers.py         # parses HPM HTML view pages into Pydantic models
     models.py          # Pydantic models: SystemStatus, HeatPumpUnit, HeatingCircuit,
                        #   DomesticHotWater, ErrorResponse, HcSetpoints, HcSetpointsPatch,
@@ -130,6 +131,7 @@ The HPM-800B7F serves classic HTML pages. There is no JSON API.
 
 - **Login**: `GET /` → extract `sessionid` from 302 `Location` header → `POST /getlogin.rsp` with form fields `user`, `code` (the HPM name for the password, max 8 chars), `sessionid`
 - **Session**: `sessionid` is appended as a URL query parameter on every request — no cookies
+- **The session pool is tiny, and `GET /` takes a slot**: the 302 from `/` hands out a fresh `sessionid`, which occupies the pool until `leave.rsp` releases it. So `curl http://<hpm>/` is **not** a free liveness check: each one leaks a session. When the pool is full, `/` redirects to `sorry.rsp`, and the add-on can't re-login if it loses its own session. On 2026-12-21 two such checks plus a malformed probe request (a whole argument list sent as one page name, answered with a connection reset) invalidated the add-on's session and locked it out. Recovery needed a controller power-cycle. Probe with `research/probe_view_pages.py`, which validates its arguments and always logs out. If the add-on holds the only free slot, stop it via Supervisor first (it logs out on shutdown) and start it again afterwards
 - **Session expiry**: detected by a 302 redirect whose `Location` contains `login.rsp`; triggers automatic re-authentication
 - **Status read**: fetch `GET /v21.rsp` (HP unit), `/v30.rsp` (HC1), `/v107000.rsp` (DHW), `/v0.rsp` (system mode); decode responses as `latin-1`
 - **Value parsing**: values are embedded in anchor tags — `<a href="vinfo.rsp?...&id=111:6.6.6"> 23 °C</a>`; `parsers.py` extracts by numeric param ID

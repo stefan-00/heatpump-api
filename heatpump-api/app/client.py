@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from .config import settings
 from .models import FlowLimit, HcSetpoints, SystemStatus
-from .parsers import PAGE_FLOW_LIMIT, PAGE_SETPOINTS, extract_param, page_matches, parse_buffer, parse_dhw, parse_float, parse_flow_limit, parse_hc1, parse_hc2, parse_hc_setpoints, parse_hp1, parse_operating_mode, parse_page_title
+from .parsers import PAGE_FLOW_LIMIT, PAGE_SETPOINTS, PAGE_STATUS, extract_param, page_matches, parse_buffer, parse_dhw, parse_float, parse_flow_limit, parse_hc1, parse_hc2, parse_hc_setpoints, parse_hp1, parse_hp1_status, parse_operating_mode, parse_page_title
 from .session import SessionExpiredError, SessionManager, session_manager
 
 logger = logging.getLogger(__name__)
@@ -23,6 +23,10 @@ _CIRCUIT_LABELS = {"hc1": _HC1_SETPOINTS_LABELS, "hc2": _HC2_SETPOINTS_LABELS}
 # HC2 flow-temperature limitation ("setpoint limitation" function, params
 # 2.5.2.3.6.x). The page sits one level below the setpoints page (under
 # "function"), so its params are addressed at level 5 (vs 4 for setpoints).
+# The heat pump's own status page (menu 2.2.1.4): the only place busStat,
+# troubInd, opStatCode and trbStatCode are served. vinfo.rsp has nothing at the
+# v21 path gaps (6.6.8/.9/.12/.15/.18), so it has to be navigated to.
+_HP1_STATUS_LABELS = ["MCR-BMS", "heat source", "heat pump 1", "status"]
 _HC2_FLOWLIMIT_LABELS = ["MCR-BMS", "heatCirc.", "heatC. 2", "function", "setpoint limitation"]
 _FLOWLIMIT_LEVEL = "5"
 _FLOWLIMIT_POSITION = {"active": 1, "minFl": 2, "maxFl": 3}
@@ -88,6 +92,11 @@ class HeatpumpClient:
                     self._session.request("GET", f"{base}/v0.rsp"),
                     self._session.request("GET", f"{base}/v100100.rsp"),
                 )
+                # Same lock hold: the walk can never land between a setpoint
+                # operation's navigation and its execset. Writes re-walk from
+                # root and verify their page, so the position left here cannot
+                # misdirect them.
+                hp1_status = await self._read_hp1_status_page(base)
         except httpx.RequestError as e:
             logger.warning("Heatpump unreachable during status fetch: %r", e)
             raise HTTPException(status_code=502, detail=f"Heatpump unreachable: {e!r}") from e
@@ -115,6 +124,9 @@ class HeatpumpClient:
                 detail=f"Unexpected response structure from heatpump: {e}",
             ) from e
 
+        if hp1_status is not None:
+            status.heat_pump = status.heat_pump.model_copy(update=hp1_status)
+
         # HC2 (pool heating) is best-effort: a parse failure here must not break
         # the core status response, since HC2 param IDs are less certain.
         try:
@@ -131,6 +143,21 @@ class HeatpumpClient:
 
         return status
 
+
+    async def _read_hp1_status_page(self, base: str) -> dict[str, str | None] | None:
+        """Walk to the heat pump's status page and parse its codes; None on any failure.
+
+        Caller must hold _device_lock. Best-effort: a status poll must never fail
+        because of this page. A session expiry mid-walk is not retried here —
+        login() resets the device to root, so a resend would be misaddressed;
+        the next poll walks again from root.
+        """
+        try:
+            nav = await self._webrc_navigate(base, _HP1_STATUS_LABELS, "hp1", PAGE_STATUS)
+        except (HTTPException, SessionExpiredError, httpx.RequestError) as e:
+            logger.warning("Heat pump status page unavailable: %s", getattr(e, "detail", None) or repr(e))
+            return None
+        return parse_hp1_status(nav.response.content.decode("latin-1"))
 
     async def _webrc_operation(self, description: str, op):
         """Run a navigate-and-act operation under the device lock.

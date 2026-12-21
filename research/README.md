@@ -23,6 +23,7 @@ of `HEATPUMP_URL`: `debug_redirect.py` (splitting a redirect `Location`) and
 | Request headers / user agent sensitivity | `debug_headers.py`, `debug_ua.py` |
 | WEB-RC navigation and access elevation | `debug_webrc.py`, `debug_webrc2.py`, `debug_bn0.py`, `debug_codes.py`, `explore_webrc_deep.py` |
 | MCR context and BMS pages | `debug_mcrctx.py`, `debug_mcrbms.py` |
+| Heat pump WEB-RC status page (`busStat`, `opStatCode`, `trbStatCode`, …) and elevated `vinfo.rsp` reads | `probe_hp1_status.py` — needs a free session slot; see `CLAUDE.md` on the session pool |
 
 `webrc_deep_dump.md` is the captured output of `explore_webrc_deep.py` — a walk
 of the WEB-RC menu tree.

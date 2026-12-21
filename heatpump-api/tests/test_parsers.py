@@ -12,7 +12,12 @@ import re
 import pytest
 
 from app.parsers import (
+    PAGE_SETPOINTS,
+    PAGE_STATUS,
     extract_param,
+    page_matches,
+    parse_hp1_status,
+    parse_page_title,
     parse_buffer,
     parse_dhw,
     parse_hc1,
@@ -76,12 +81,25 @@ def test_hp1_tank_and_heater_values(page):
     assert hp.dhw_setpoint == 2.0  # no-demand placeholder, reported as-is
 
 
+def test_hp1_warning_off_in_capture(page):
+    assert parse_hp1(page("v21")).warning is False
+
+
+def test_malformed_or_missing_warning_becomes_none(page):
+    hp = parse_hp1(_replace_value(page("v21"), "123", "Stat-Warning   ???"))
+    assert hp.warning is None
+    hp = parse_hp1(_drop_param(page("v21"), "123"))
+    assert hp.warning is None
+    assert hp.outlet_temp == 37.0
+
+
 @pytest.mark.parametrize(
     "param_id, label, field",
     [
         ("117", "OP-TANK", "tank_heating"),
         ("120", "Stat-Heater", "electric_heater"),
         ("121", "Stat-Booster", "booster_heater"),
+        ("123", "Stat-Warning", "warning"),
     ],
 )
 def test_hp1_heater_reads_on(page, param_id, label, field):
@@ -233,3 +251,31 @@ def test_missing_period_params_leave_other_fields_intact(page):
     hc2 = parse_hc2(_drop_param(_drop_param(page("v3"), "20"), "22"))
     assert (hc2.operating_status, hc2.timer_status, hc2.period, hc2.active_room_setpoint) == (None,) * 4
     assert (hc2.flow_temp, hc2.room_setpoint, hc2.room_ot1, hc2.valve_position) == (23.2, 10.0, 27.0, 100.0)
+
+
+# --- heat pump WEB-RC status page (heatp.1 status, menu 2.2.1.4) ------------
+# Captured 2026-12-21 at 63 Hz under HC1 demand.
+
+def test_hp1_status_page_values(page):
+    assert parse_hp1_status(page("hp1_status")) == {
+        "bus_status": "no error",
+        "trouble_indication": "normal",
+        "op_status_code": "04",
+        "trouble_status_code": "00",
+    }
+
+
+def test_hp1_status_page_missing_row_gives_none_for_that_field(page):
+    html = re.sub(r"<a[^>]*>trbStatCode[^<]*</a>", "", page("hp1_status"))
+    values = parse_hp1_status(html)
+    assert values["trouble_status_code"] is None
+    assert values["op_status_code"] == "04"
+
+
+def test_hp1_status_page_title_matches_only_itself(page):
+    title = parse_page_title(page("hp1_status"))
+    assert page_matches(title, "hp1", PAGE_STATUS)
+    assert not page_matches(title, "hc1", PAGE_SETPOINTS)
+    assert not page_matches(title, "hc2", PAGE_SETPOINTS)
+    assert not page_matches("heatCirc1 setpoints", "hp1", PAGE_STATUS)
+    assert not page_matches("heatCirc2 F-SP.limit", "hp1", PAGE_STATUS)

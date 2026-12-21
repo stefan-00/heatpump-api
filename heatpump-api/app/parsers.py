@@ -115,6 +115,7 @@ def parse_hp1(html: str) -> HeatPumpUnit:
         tank_heating=_lenient(html, "117", parse_on_off),
         electric_heater=_lenient(html, "120", parse_on_off),
         booster_heater=_lenient(html, "121", parse_on_off),
+        warning=_lenient(html, "123", parse_on_off),
     )
 
 
@@ -249,9 +250,10 @@ def _mainpane(html: str) -> str:
 # circuit. HC1 and HC2 setpoints pages are BOTH (bn=2, lv=4), and both
 # setpoint-limitation pages are BOTH (bn=2, lv=5), so the only evidence of
 # which page a navigation actually reached is the page's own title row.
-CIRCUIT_MARKERS = {"hc1": "heatcirc1", "hc2": "heatcirc2"}
+CIRCUIT_MARKERS = {"hc1": "heatcirc1", "hc2": "heatcirc2", "hp1": "heatp.1"}
 PAGE_SETPOINTS = "setpoints"
 PAGE_FLOW_LIMIT = "f-sp.limit"
+PAGE_STATUS = "status"
 
 
 def parse_page_title(html: str) -> str | None:
@@ -286,6 +288,34 @@ def page_matches(title: str | None, circuit: str, page: str) -> bool:
         return False
     lowered = title.lower()
     return marker in lowered and page in lowered
+
+
+# Rows of the heat pump's WEB-RC status page (MCR-BMS → heat source → heat
+# pump 1 → status, menu 2.2.1.4) that no view page carries. Each row is an
+# info.rsp anchor whose text is 'LABEL   value'. `trouble` is also on the page
+# but is v21 id 88, exposed as heat_pump.operating_state.
+_HP1_STATUS_ROWS = {
+    "busStat": "bus_status",
+    "troubInd": "trouble_indication",
+    "opStatCode": "op_status_code",
+    "trbStatCode": "trouble_status_code",
+}
+
+
+def parse_hp1_status(html: str) -> dict[str, str | None]:
+    """Extract the heat pump status codes from the WEB-RC status page.
+
+    Rows are matched by their label (the first token), not their position, so
+    an inserted row cannot shift a value into the wrong field. A missing row
+    gives None for that field. Codes are kept as the device shows them ('04')."""
+    result: dict[str, str | None] = dict.fromkeys(_HP1_STATUS_ROWS.values())
+    pane = _mainpane(html)
+    for m in re.finditer(r'<a[^>]*href=["\']info\.rsp\?[^>]*>([^<]*)</a>', pane, re.IGNORECASE):
+        label, _, value = m.group(1).strip().partition(" ")
+        field = _HP1_STATUS_ROWS.get(label)
+        if field is not None and value.strip():
+            result[field] = " ".join(value.split())
+    return result
 
 
 def parse_hc_setpoints(html: str) -> dict[str, float]:

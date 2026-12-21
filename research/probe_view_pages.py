@@ -33,6 +33,15 @@ if args[:1] == ["--save"]:
     save_dir.mkdir(parents=True, exist_ok=True)
     args = args[2:]
 
+# Validate every argument before logging in. On 2026-12-21 a shell quoting slip
+# sent the whole argument list as one page name; the device reset the
+# connection, invalidated the add-on's session and refused all logins
+# (sorry.rsp) until it was power-cycled.
+_VALID = re.compile(r"v\d+\.rsp|vinfo:\d+:\d+(\.\d+)*")
+bad = [a for a in args if not _VALID.fullmatch(a)]
+if bad or not args:
+    sys.exit(f"refusing to probe: arguments must be vN.rsp or vinfo:<id>:<path>, got {bad or 'nothing'}")
+
 URL = os.environ["HEATPUMP_URL"].rstrip("/")
 client = httpx.Client(follow_redirects=False, timeout=20)
 
