@@ -28,4 +28,5 @@ None.
 - **API**: five new optional fields in `GET /api/v1/status`; nothing existing changes.
 - **Device traffic**: five `menue.rsp` GETs per status poll, serialised with every other device request. No writes.
 - **HA / InfluxDB**: five new entities, deployed into the live package by inserting them (the live file has diverged from this repo's copy and must not be overwritten).
+- **Research**: `research/probe_hp1_status.py`, a read-only probe of the status page and of elevated `vinfo.rsp` reads, kept beside the other protocol probes.
 - **Docs**: `docs/hpm-ui-surface.md` records the status page, its normal values and the `trouble` relabelling.

@@ -17,7 +17,7 @@
 
 ## 4. Home Assistant
 
-- [x] 4.1 Add `Heatpump Warning` (binary, `problem`) and the four text sensors to `homeassistant/packages/heatpump.yaml` with the existing null guards. Verify the templates render `unavailable`/`off`/`04` against nulled and populated responses. (Populated path confirmed live: `off`, `no error`, `normal`, `00`, `00`. The null path uses the same `is not none` availability guard as the heater sensors and was not exercised live.)
+- [x] 4.1 Add `Heatpump Warning` (binary, `problem`) and the four text sensors to `homeassistant/packages/heatpump.yaml` with the existing null guards. Verify the templates render `unavailable`/`off`/`04` against nulled and populated responses. (Populated path confirmed live: `off`, `no error`, `normal`, `00`, `00`; HA later showed `sensor.heatpump_op_status_code` as `04`, so the leading zero is kept in HA's state. The null path uses the same `is not none` availability guard as the heater sensors and was not exercised live.)
 - [x] 4.2 Deploy: bump the add-on version, update it in HA, insert the five entities into the live package without replacing the file, run `ha core check`, restart Core. Verify the entities show live values. (2026-12-21: add-on 0.1.16, inserted after a dry run on the ha-config snapshot, `ha core check` passed, REST reloaded from the UI instead of a Core restart.)
 - [x] 4.3 Verify the five entities are written to InfluxDB (query `/api/ds/query` for their `entity_id`s). (First points 17:33:06 on 2026-12-21, in measurements named after the entity, e.g. `sensor.heatpump_op_status_code`, since they have no unit; codes are stored as numbers in `value`.)
 

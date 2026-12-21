@@ -196,6 +196,7 @@ rest:
         availability: "{{ value_json is defined and value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.trouble_status_code is defined and value_json.heat_pump.trouble_status_code is not none }}"
         value_template: "{{ value_json.heat_pump.trouble_status_code if (value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.trouble_status_code is defined) else none }}"
 
+
       - name: "Heatpump Buffer Temperature"
         unique_id: heatpump_buffer_temp
         availability: "{{ value_json is defined and value_json.buffer is defined and value_json.buffer is not none and value_json.buffer.temp is defined and value_json.buffer.temp is not none }}"
@@ -272,6 +273,14 @@ rest:
         value_template: "{{ 'ON' if value_json.heating_circuit_1.pump_on else 'OFF' }}"
         device_class: running
 
+      # HC2's pump_on can be null (heating_circuit_2 is best-effort), so it goes
+      # unavailable rather than reading off.
+      - name: "HC2 Pump On"
+        unique_id: heatpump_hc2_pump_on
+        availability: "{{ value_json is defined and value_json.heating_circuit_2 is defined and value_json.heating_circuit_2 is not none and value_json.heating_circuit_2.pump_on is not none }}"
+        value_template: "{{ 'ON' if value_json.heating_circuit_2.pump_on else 'OFF' }}"
+        device_class: running
+
       - name: "Heatpump Defrost"
         unique_id: heatpump_hp_defrost
         availability: "{{ value_json is defined and value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.defrost is defined and value_json.heat_pump.defrost is not none }}"
@@ -302,6 +311,7 @@ rest:
         device_class: problem
         availability: "{{ value_json is defined and value_json.heat_pump is defined and value_json.heat_pump is not none and value_json.heat_pump.warning is defined and value_json.heat_pump.warning is not none }}"
         value_template: "{{ 'ON' if value_json.heat_pump.warning else 'OFF' }}"
+
 
   # HC1 setpoints — room setpoints per timer period: occupation times OT1–OT4,
   # non-occupation time (NO) and special non-occupation time (SNOT, holiday).
@@ -877,6 +887,35 @@ template:
           {{ not has_value('sensor.hc1_setpoint_roomot2')
              or not has_value('sensor.hc2_flow_limit_min') }}
 
+      # The Aquarea stops itself when its outlet runs >2 K over the setpoint it
+      # was sent for 3 minutes, and only restarts once the outlet has fallen 3 K
+      # below the inlet at the stop — whatever the HPM is asking for. With no
+      # margin between that setpoint and the buffer's (HPM `boost.hCu`), every
+      # charge run trips it, and heating sat idle 1.5-13 h at a time from
+      # 2026-10-06 to 10-09 with status and error code reading normal. Fixed by
+      # boost.hCu = 3 °C; heatpump-api's docs/manuals/operating-modes.md has the
+      # mechanism. This catches a reset of that parameter or any other route to
+      # "asked to heat, not running".
+      #
+      # Healthy, demand-on with the compressor off lasts ~3 minutes (the
+      # Aquarea's restart wait), so 60 minutes is unambiguous; the shortest real
+      # stall seen was 88. Requiring heating demand ("dem. HC…") keeps DHW runs
+      # out — the weekly legionella run holds heating off for ~100 minutes
+      # under "dem.DHW1 B", by design.
+      - name: "Heatpump Heating Stalled"
+        unique_id: heatpump_heating_stalled
+        device_class: problem
+        delay_on: "01:00:00"
+        availability: >-
+          {{ has_value('sensor.heatpump_frequency')
+             and has_value('sensor.heatpump_heat_demand')
+             and has_value('binary_sensor.heatpump_on') }}
+        state: >-
+          {{ is_state('binary_sensor.heatpump_on', 'on')
+             and states('sensor.heatpump_heat_demand').startswith('dem. HC')
+             and states('sensor.heatpump_hc_setpoint') | float(0) > 2.5
+             and states('sensor.heatpump_frequency') | float(-1) == 0 }}
+
 # ── Alerts ────────────────────────────────────────────────────────────────────
 #
 # The `alert` integration re-notifies until the condition clears or you
@@ -983,3 +1022,33 @@ alert:
     notifiers:
       - persistent_notification
       - mobile_app_stefan_mobil
+
+  heatpump_heating_stalled:
+    name: "Heatpump: heating demanded but compressor idle"
+    entity_id: binary_sensor.heatpump_heating_stalled
+    state: "on"
+    repeat:
+      - 60
+      - 180
+    can_acknowledge: true
+    skip_first: false
+    title: "Heatpump: asked to heat for an hour, compressor not running"
+    message: >-
+      {% set hc = states('sensor.heatpump_hc_setpoint') | float(0) %}
+      {% set bsp = states('sensor.heatpump_buffer_setpoint') | float(0) %}
+      Buffer {{ states('sensor.heatpump_buffer_temperature') }} °C against a
+      setpoint of {{ bsp }} °C; the Aquarea was sent {{ hc }} °C. Outlet
+      {{ states('sensor.heatpump_outlet_temperature') }} °C, inlet
+      {{ states('sensor.heatpump_return_temperature') }} °C.
+      {% if (hc - bsp) < 1.5 -%}
+      The setpoint sent is not above the buffer's — HPM boost.hCu has probably
+      been reset to 0. Set it back to 3 °C (heatp.1 → function → boost).
+      {%- else -%}
+      The setpoint margin looks intact, so this is something other than the
+      boost.hCu stall. Check the heat pump's error code and the HPM status page.
+      {%- endif %}
+    done_message: "Heatpump compressor running again."
+    notifiers:
+      - persistent_notification
+      - mobile_app_stefan_mobil
+
