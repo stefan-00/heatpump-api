@@ -916,6 +916,20 @@ template:
              and states('sensor.heatpump_hc_setpoint') | float(0) > 2.5
              and states('sensor.heatpump_frequency') | float(-1) == 0 }}
 
+      # A code the Aquarea latches (F25, H62, …) stops the heat pump until it is
+      # cleared, and with it the circulation: the outdoor unit's water stands
+      # still, and the circuit holds plain water, so a lockout in frost is a
+      # freeze risk. Heating Stalled does not see it, since the HPM drops its
+      # demand (Heatpump On = off). F25 latched on 2026-11-24, 12-16 and 12-25
+      # and was found hours later each time. A latched code persists until it is
+      # cleared, so the delay only rides out a single bad poll.
+      - name: "Heatpump Fault"
+        unique_id: heatpump_fault
+        device_class: problem
+        delay_on: "00:02:00"
+        availability: "{{ has_value('sensor.heatpump_error_code') }}"
+        state: "{{ states('sensor.heatpump_error_code') | trim not in ['---', ''] }}"
+
 # ── Alerts ────────────────────────────────────────────────────────────────────
 #
 # The `alert` integration re-notifies until the condition clears or you
@@ -1052,3 +1066,36 @@ alert:
       - persistent_notification
       - mobile_app_stefan_mobil
 
+
+  heatpump_fault:
+    name: "Heatpump: error code latched"
+    entity_id: binary_sensor.heatpump_fault
+    state: "on"
+    repeat:
+      - 30
+      - 120
+    can_acknowledge: true
+    skip_first: false
+    title: "⚠️ Heat pump stopped: {{ states('sensor.heatpump_error_code') }}"
+    message: >-
+      {% set code = states('sensor.heatpump_error_code') | trim %}
+      {% set out = states('sensor.heatpump_outdoor_temperature') | float(99) %}
+      The heat pump has latched {{ code }} and stopped heating. Buffer
+      {{ states('sensor.heatpump_buffer_temperature') }} °C, outdoors
+      {{ states('sensor.heatpump_outdoor_temperature') }} °C.
+      {% if code == 'F25' -%}
+      A reset on the controller does not clear F25: power it down, both
+      plant-room isolators and the controller's breaker, for a minute.
+      {%- else -%}
+      Reset it on the controller; if that does not clear it, power it down,
+      both plant-room isolators and the controller's breaker, for a minute.
+      {%- endif %}
+      {% if out < 2 -%}
+      Near freezing, and the outdoor unit's water is standing still: if it will
+      not clear, drain the outdoor unit (kolarbacken35 docs/heating.md, "A power
+      cut in frost").
+      {%- endif %}
+    done_message: "Heat pump error cleared, running again."
+    notifiers:
+      - persistent_notification
+      - mobile_app_stefan_mobil
