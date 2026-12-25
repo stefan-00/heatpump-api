@@ -923,12 +923,22 @@ template:
       # demand (Heatpump On = off). F25 latched on 2026-11-24, 12-16 and 12-25
       # and was found hours later each time. A latched code persists until it is
       # cleared, so the delay only rides out a single bad poll.
+      #
+      # While the code is unreadable the sensor keeps its last state rather than
+      # going unavailable: the power-down that clears F25 makes the HPM
+      # unreachable, and an unavailable sensor ends the alert and sends its
+      # done_message while the unit is still off (2026-12-25). Losing the HPM
+      # altogether is the setpoint-reads alert's job.
       - name: "Heatpump Fault"
         unique_id: heatpump_fault
         device_class: problem
         delay_on: "00:02:00"
-        availability: "{{ has_value('sensor.heatpump_error_code') }}"
-        state: "{{ states('sensor.heatpump_error_code') | trim not in ['---', ''] }}"
+        state: >-
+          {% if has_value('sensor.heatpump_error_code') %}
+            {{ states('sensor.heatpump_error_code') | trim not in ['---', ''] }}
+          {% else %}
+            {{ this.state == 'on' }}
+          {% endif %}
 
 # ── Alerts ────────────────────────────────────────────────────────────────────
 #
