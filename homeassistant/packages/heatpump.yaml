@@ -917,9 +917,10 @@ template:
              and states('sensor.heatpump_frequency') | float(-1) == 0 }}
 
       # A code the Aquarea latches (F25, H62, …) stops the heat pump until it is
-      # cleared, and with it the circulation: the outdoor unit's water stands
-      # still, and the circuit holds plain water, so a lockout in frost is a
-      # freeze risk. Heating Stalled does not see it, since the HPM drops its
+      # cleared. Its anti-freeze control keeps running through the error (service
+      # manual §12.15: pump below 3 °C outdoors and 6 °C water, then the backup
+      # heater), except with H62 or H70, or while the unit is powered down to
+      # clear the code. Heating Stalled does not see a lockout, since the HPM drops its
       # demand (Heatpump On = off). F25 latched on 2026-11-24, 12-16 and 12-25
       # and was found hours later each time. A latched code persists until it is
       # cleared, so the delay only rides out a single bad poll.
@@ -1100,10 +1101,12 @@ alert:
       Reset it on the controller; if that does not clear it, power it down,
       both plant-room isolators and the controller's breaker, for a minute.
       {%- endif %}
-      {% if out < 2 -%}
-      Near freezing, and the outdoor unit's water is standing still: if it will
-      not clear, drain the outdoor unit (kolarbacken35 docs/heating.md, "A power
-      cut in frost").
+      {% if out < 3 -%}
+      Near freezing: the unit's frost protection keeps running through the
+      error{% if code in ['H62', 'H70'] %}, but not with {{ code }}{% endif %},
+      and stops while it is powered down, so keep the power-down short. If it
+      stays off in frost, drain the outdoor unit (kolarbacken35
+      docs/heating.md, "A power cut in frost").
       {%- endif %}
     done_message: "Heat pump error cleared, running again."
     notifiers:
