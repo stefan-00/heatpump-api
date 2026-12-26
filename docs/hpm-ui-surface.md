@@ -93,7 +93,7 @@ The status poll reads it on every call, inside the device lock
 |-----|-------|--------------|-----|
 | 4 | `busStat` | `no error` | ✓ `heat_pump.bus_status` |
 | 5 | `troubInd` | `normal` | ✓ `heat_pump.trouble_indication` |
-| 6 | `opStatCode` | `00` off/blocked (2025 dump); `04` running at 63 Hz on HC1 demand (2026-12-21) | ✓ `heat_pump.op_status_code` (raw string) |
+| 6 | `opStatCode` | `00` off/blocked (2025 dump) and idle without demand (2026-12-21 17:14); `04` at 63 Hz on HC1 demand (2026-12-21) and also at 0 Hz (2026-12-26 19:29), so `04` is not simply "running" | ✓ `heat_pump.op_status_code` (raw string) |
 | 7 | `trbStatCode` | `00` | ✓ `heat_pump.trouble_status_code` (raw string) |
 
 **Not reachable any other way.** v21's parameter paths run `6.6.1`–`6.6.24` with gaps at

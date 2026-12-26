@@ -13,4 +13,4 @@
 
 ## 3. Release
 
-- [ ] 3.1 Bump the add-on version, update it in HA, and confirm the status API is healthy.
+- [x] 3.1 Bump the add-on version, update it in HA, and confirm the status API is healthy. (2026-12-26: 0.1.17 started at 19:25:53 with the pool full, returned the 503, tried `GET /` at 19:26:53 and 19:27:57 and logged in at 19:27:58.)
