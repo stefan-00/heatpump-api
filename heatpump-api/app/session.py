@@ -25,9 +25,25 @@ _RETRY_BACKOFF_S = 0.5
 _BREAKER_FAILURE_THRESHOLD = 5
 _BREAKER_COOLDOWN_S = 30.0
 
+# After a failed login, wait this long before the next `GET /`. While the pool
+# is full every concurrent request used to retry the login (three `GET /` per
+# poll). Slots held by dead sessions take ~75 minutes to expire, so a minute's
+# pacing costs nothing and keeps the add-on from adding to the noise.
+_LOGIN_RETRY_S = 60.0
+
+_POOL_FULL_DETAIL = (
+    "HPM session pool full: the controller is refusing new sessions (redirect to "
+    "sorry.rsp). A session killed by a controller restart holds its slot for about "
+    "75 minutes, and an open HPM web UI tab holds one for as long as it is open."
+)
+
 
 class StartupError(Exception):
     pass
+
+
+class SessionPoolFullError(StartupError):
+    """`GET /` redirected to `sorry.rsp`: every session slot is taken."""
 
 
 class SessionExpiredError(Exception):
@@ -56,8 +72,22 @@ class SessionManager:
         # Circuit breaker state
         self._consecutive_failures = 0
         self._breaker_open_until = 0.0
+        # Login pacing: no new `GET /` before this monotonic time.
+        self._login_blocked_until = 0.0
+        self._last_login_error: StartupError | None = None
 
     async def login(self) -> None:
+        """Log in and elevate. A failure of any kind starts the pacing window."""
+        try:
+            await self._login_once()
+        except StartupError as e:
+            self._login_blocked_until = time.monotonic() + _LOGIN_RETRY_S
+            self._last_login_error = e
+            raise
+        self._login_blocked_until = 0.0
+        self._last_login_error = None
+
+    async def _login_once(self) -> None:
         base = settings.heatpump_url.rstrip("/")
 
         # Release any prior session first so re-auth doesn't leak a slot. The HPM
@@ -74,6 +104,9 @@ class SessionManager:
             raise StartupError(f"Cannot reach heatpump at {base}: {e!r}") from e
 
         location = response.headers.get("location", "")
+        if "sorry" in location.lower():
+            logger.warning("Heatpump refused a new session: %s", _POOL_FULL_DETAIL)
+            raise SessionPoolFullError(_POOL_FULL_DETAIL)
         match = _SESSION_ID_RE.search(location)
         if not match:
             raise StartupError(
@@ -84,23 +117,31 @@ class SessionManager:
 
         # Step 2: POST credentials using the HPM form field name 'code'
         # (HPM login page labels this field "access code", max 8 chars;
-        # it is supplied via the 'password' config key)
+        # it is supplied via the 'password' config key).
+        # `GET /` has already taken a slot for session_id: if this step fails,
+        # release it, or it stays occupied until the ~75-minute idle timeout.
         try:
-            response = await self._client.post(
-                base + "/getlogin.rsp",
-                data={"user": settings.username, "code": settings.password, "sessionid": session_id},
-            )
-        except (httpx.RequestError, AttributeError) as e:
-            raise StartupError(f"Cannot reach heatpump at {base}: {e!r}") from e
+            try:
+                response = await self._client.post(
+                    base + "/getlogin.rsp",
+                    data={"user": settings.username, "code": settings.password, "sessionid": session_id},
+                )
+            except (httpx.RequestError, AttributeError) as e:
+                raise StartupError(f"Cannot reach heatpump at {base}: {e!r}") from e
 
-        location = response.headers.get("location", "").lower()
-        if response.status_code in (401, 403) or any(
-            word in location for word in ("login", "enter")
-        ):
-            raise StartupError(
-                "Login failed: invalid credentials "
-                "(HPM access code is max 8 chars, configured as 'password' key)"
-            )
+            location = response.headers.get("location", "").lower()
+            if "sorry" in location:
+                raise SessionPoolFullError(_POOL_FULL_DETAIL)
+            if response.status_code in (401, 403) or any(
+                word in location for word in ("login", "enter")
+            ):
+                raise StartupError(
+                    "Login failed: invalid credentials "
+                    "(HPM access code is max 8 chars, configured as 'password' key)"
+                )
+        except StartupError:
+            await self._logout_quietly(session_id)
+            raise
 
         self._session_id = session_id
 
@@ -148,17 +189,23 @@ class SessionManager:
         self._raise_if_breaker_open()
         gen_at_call = self._generation
         try:
+            # Never send with an empty sessionid (left behind by a failed login):
+            # the device answers with a redirect the expiry check cannot read.
+            if not self._session_id:
+                await self._reauthenticate(gen_at_call)
+                if not retry_on_expiry:
+                    raise SessionExpiredError(
+                        f"No session was held for navigation-dependent {method} {url}; "
+                        "logged in but did not send — caller must restart the operation"
+                    )
+
             response = await self._make_request(method, url, **kwargs)
 
             if not self._is_session_expired(response):
                 self._record_success()
                 return response
 
-            # Session expired — re-authenticate, but only once per generation to
-            # prevent N concurrent 302s from each sending a separate login request.
-            async with self._lock:
-                if self._generation == gen_at_call:
-                    await self.login()
+            await self._reauthenticate(gen_at_call)
 
             if not retry_on_expiry:
                 # The device answered (with a login redirect), so it isn't wedged.
@@ -173,6 +220,10 @@ class SessionManager:
         except httpx.RequestError:
             self._record_failure()
             raise
+        except SessionPoolFullError as e:
+            # The device answered: a full pool is not a transport failure, so it
+            # does not trip the breaker. Pacing already limits the retries.
+            raise HTTPException(status_code=503, detail=str(e)) from e
         except StartupError as e:
             # Re-auth couldn't reach the device — count toward the breaker and
             # surface as a clean 502 rather than letting StartupError become a 500.
@@ -185,6 +236,27 @@ class SessionManager:
         if self._is_session_expired(response):
             raise HTTPException(status_code=502, detail="Re-authentication failed")
         return response
+
+    async def _reauthenticate(self, gen_at_call: int) -> None:
+        """Log in again, once per generation and at most once per pacing window.
+
+        Holding `_lock` while checking the window is what collapses N concurrent
+        expired requests into one `GET /`: the first one logs in (or fails and
+        opens the window), and the rest either see the new generation or fail
+        fast inside the window without touching the device.
+        """
+        async with self._lock:
+            if self._generation != gen_at_call and self._session_id:
+                return  # another request already re-authenticated
+            remaining = self._login_blocked_until - time.monotonic()
+            if remaining > 0:
+                last = self._last_login_error
+                if isinstance(last, SessionPoolFullError):
+                    detail = f"{last} Next login attempt in {remaining:.0f}s."
+                else:
+                    detail = f"Heatpump login failed recently ({last}); next attempt in {remaining:.0f}s."
+                raise HTTPException(status_code=503, detail=detail)
+            await self.login()
 
     def _raise_if_breaker_open(self) -> None:
         if self._breaker_open_until and time.monotonic() < self._breaker_open_until:
@@ -218,8 +290,10 @@ class SessionManager:
             # An invalid/expired session is bounced to the entry page. The device
             # uses 'enter.rsp' for this (and may use 'login.rsp'); a valid request
             # never redirects there, so either marker means re-auth is needed.
+            # A redirect to sorry.rsp (pool full) never answers a live session
+            # either; routing it into re-authentication reports the full pool.
             loc = response.headers.get("location", "").lower()
-            return "login.rsp" in loc or "enter.rsp" in loc
+            return "login.rsp" in loc or "enter.rsp" in loc or "sorry.rsp" in loc
         return False
 
     async def _make_request(self, method: str, url: str, **kwargs) -> httpx.Response:

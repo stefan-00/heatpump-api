@@ -25,7 +25,7 @@ GET http://<ha-host-ip>:8765/health
 
 ## Polling interval
 
-The HPM device supports only one active session at a time. Use a minimum `scan_interval`
+The HPM device has a tiny session pool, and the add-on uses one session for everything. Use a minimum `scan_interval`
 of **30 seconds** to avoid saturating the session. Lower values risk interfering with
 the API's own session management. The status resource polls every **30 s**; the two
 setpoint resources poll every **60 s**, since setpoints are writable configuration values
@@ -179,6 +179,25 @@ Like the other writable controls, the slider is a template `number` backed by th
 (so it shows the device-confirmed value) rather than a standalone `input_number` helper.
 
 ---
+
+## Using the HPM web interface alongside the add-on
+
+The controller's session pool holds about **two** sessions, and the add-on keeps one of
+them. That leaves room for one browser, and only if nothing else is holding a slot.
+
+- **Log out when you are done.** Every HPM page reloads itself every 10 seconds, so a
+  tab left open keeps its session alive indefinitely. Closing the tab without logging out
+  holds the slot for another ~75 minutes.
+- **A controller restart strands every session it kills.** Their slots stay taken until
+  the ~75-minute idle timeout, and logging out does not free them. Restart with the HPM
+  tab closed, so the add-on gets back in first.
+- **For a longer session in the web UI**, stop the *Heatpump API* add-on first (it logs
+  out on shutdown and frees its slot) and start it again afterwards.
+
+**"No sessions available" / the add-on reports `HPM session pool full`.** Every slot is
+taken. Close any HPM tab, then either wait about 75 minutes from the last activity, or
+power-cycle the controller, which clears the pool at once. The add-on tries to log in
+again once a minute, and HA's heat pump sensors are `unavailable` until it succeeds.
 
 ## Package structure (abbreviated)
 

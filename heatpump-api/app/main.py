@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from .config import settings
-from .session import SessionExpiredError, StartupError, session_manager
+from .session import SessionExpiredError, SessionPoolFullError, StartupError, session_manager
 from .routers import setpoints, status
 
 logging.basicConfig(
@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     try:
         await session_manager.login()
+    except SessionPoolFullError as e:
+        # Not fatal: start without a session and log in on the first request,
+        # once a slot has freed (paced to one attempt a minute).
+        logger.warning("Starting without a heatpump session: %s", e)
     except StartupError as e:
         logger.error("Startup failed: %s", e)
         raise
