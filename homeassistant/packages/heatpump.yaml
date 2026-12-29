@@ -941,6 +941,17 @@ template:
             {{ this.state == 'on' }}
           {% endif %}
 
+      # The F25 guard (below) holds the HC1 setpoints 3 °C low for 45 minutes;
+      # its restore script retries, and this catches a restore that still has
+      # not happened 20 minutes after the pause should have ended.
+      - name: "Heatpump F25 Guard Restore Overdue"
+        unique_id: heatpump_f25_guard_restore_overdue
+        device_class: problem
+        state: >-
+          {{ is_state('input_boolean.heatpump_f25_guard_paused', 'on')
+             and as_timestamp(now())
+                 > as_timestamp(states('input_datetime.heatpump_f25_guard_pause_end'), 0) + 1200 }}
+
 # ── Alerts ────────────────────────────────────────────────────────────────────
 #
 # The `alert` integration re-notifies until the condition clears or you
@@ -1112,3 +1123,254 @@ alert:
     notifiers:
       - persistent_notification
       - mobile_app_stefan_mobil
+
+  heatpump_f25_guard_restore_overdue:
+    name: "Heatpump: F25 guard has not restored the HC1 setpoints"
+    entity_id: binary_sensor.heatpump_f25_guard_restore_overdue
+    state: "on"
+    repeat:
+      - 30
+      - 120
+    can_acknowledge: true
+    skip_first: false
+    title: "⚠️ HC1 setpoints still lowered by the F25 guard"
+    message: >-
+      The F25 guard's pause should have ended at
+      {{ states('input_datetime.heatpump_f25_guard_pause_end') }}, but the HC1
+      room setpoints have not been restored: OT1 reads
+      {{ states('sensor.hc1_setpoint_roomot1') }} °C (saved
+      {{ states('input_number.heatpump_f25_guard_saved_ot1') }}), OT2
+      {{ states('sensor.hc1_setpoint_roomot2') }} °C (saved
+      {{ states('input_number.heatpump_f25_guard_saved_ot2') }}). Set them back
+      with the HC1 Room OT1 / OT2 number entities, then turn off
+      "Heatpump F25 guard pausing".
+    done_message: "HC1 setpoints restored by the F25 guard."
+    notifiers:
+      - persistent_notification
+      - mobile_app_stefan_mobil
+
+# ── F25 guard ─────────────────────────────────────────────────────────────────
+#
+# F25 latches on the Aquarea's 4th protective stop within 30 minutes and then
+# needs a power-down to clear (kolarbacken35 maintenance/tasks/heat_pump_f25_checks.md).
+# A protective stop: the compressor drops to 0 Hz while the HPM still demands
+# heat for HC1 — 90 s later Heatpump On is still on and the demand is still
+# "dem. HC…" — with no defrost in the last 15 minutes and no tank changeover.
+# Stops come every 5–6 minutes in a bad spell, so the guard acts on the 2nd
+# within 30 minutes, leaving about 10 minutes before a 4th: it saves HC1's OT1
+# and OT2 room setpoints, lowers both by 3 °C (about 4,5 °C of flow, below the
+# buffer, so the demand drops and the compressor stays off), and restores them
+# 45 minutes later, by when the earlier stops have aged out of the window.
+# Replayed over 2026-12-25/26 it would have paused 13 times, each 6–37 minutes
+# before one of the seven latches. Only OT1 and OT2 are lowered because the HC1
+# timer uses only those; extend it if the timer ever uses OT3/OT4 or NO.
+#
+# Off: turn off "Heatpump F25 guard". Doing that during a pause restores the
+# setpoints at once. The saved values and the pause's end survive a restart,
+# and a restore missed while HA was down runs at startup.
+
+input_boolean:
+  heatpump_f25_guard:
+    name: "Heatpump F25 guard"
+    icon: mdi:shield-sync-outline
+  heatpump_f25_guard_paused:
+    name: "Heatpump F25 guard pausing"
+    icon: mdi:pause-circle-outline
+
+input_number:
+  heatpump_f25_guard_saved_ot1:
+    name: "Heatpump F25 guard saved HC1 OT1"
+    min: 2
+    max: 50
+    step: 0.5
+    mode: box
+    unit_of_measurement: "°C"
+  heatpump_f25_guard_saved_ot2:
+    name: "Heatpump F25 guard saved HC1 OT2"
+    min: 2
+    max: 50
+    step: 0.5
+    mode: box
+    unit_of_measurement: "°C"
+
+input_datetime:
+  heatpump_f25_guard_last_stop:
+    name: "Heatpump F25 guard last protective stop"
+    has_date: true
+    has_time: true
+  heatpump_f25_guard_pause_end:
+    name: "Heatpump F25 guard pause end"
+    has_date: true
+    has_time: true
+
+script:
+  heatpump_f25_guard_restore:
+    alias: "Heatpump F25 guard: restore HC1 setpoints"
+    mode: single
+    sequence:
+      - repeat:
+          sequence:
+            - action: number.set_value
+              continue_on_error: true
+              target:
+                entity_id: number.hc1_room_ot1
+              data:
+                value: "{{ states('input_number.heatpump_f25_guard_saved_ot1') }}"
+            - action: number.set_value
+              continue_on_error: true
+              target:
+                entity_id: number.hc1_room_ot2
+              data:
+                value: "{{ states('input_number.heatpump_f25_guard_saved_ot2') }}"
+            # The setpoint sensors are read every 60 s.
+            - wait_template: >-
+                {{ (states('sensor.hc1_setpoint_roomot1') | float(-99)
+                    - states('input_number.heatpump_f25_guard_saved_ot1') | float(0)) | abs < 0.2
+                   and (states('sensor.hc1_setpoint_roomot2') | float(-99)
+                    - states('input_number.heatpump_f25_guard_saved_ot2') | float(0)) | abs < 0.2 }}
+              timeout: "00:03:00"
+              continue_on_timeout: true
+          until: >-
+            {{ repeat.index >= 3 or (
+               (states('sensor.hc1_setpoint_roomot1') | float(-99)
+                - states('input_number.heatpump_f25_guard_saved_ot1') | float(0)) | abs < 0.2
+               and (states('sensor.hc1_setpoint_roomot2') | float(-99)
+                - states('input_number.heatpump_f25_guard_saved_ot2') | float(0)) | abs < 0.2) }}
+      - if: >-
+          {{ (states('sensor.hc1_setpoint_roomot1') | float(-99)
+              - states('input_number.heatpump_f25_guard_saved_ot1') | float(0)) | abs < 0.2
+             and (states('sensor.hc1_setpoint_roomot2') | float(-99)
+              - states('input_number.heatpump_f25_guard_saved_ot2') | float(0)) | abs < 0.2 }}
+        then:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.heatpump_f25_guard_paused
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.heatpump_f25_guard_last_stop
+            data:
+              datetime: "2000-01-01 00:00:00"
+          - action: notify.mobile_app_stefan_mobil
+            data:
+              title: "Heat pump F25 guard: resumed"
+              message: >-
+                HC1 setpoints restored to OT1
+                {{ states('input_number.heatpump_f25_guard_saved_ot1') }} °C and OT2
+                {{ states('input_number.heatpump_f25_guard_saved_ot2') }} °C.
+        else:
+          - action: notify.mobile_app_stefan_mobil
+            data:
+              title: "⚠️ Heat pump F25 guard: restore failed"
+              message: >-
+                Three attempts did not bring the HC1 setpoints back to OT1
+                {{ states('input_number.heatpump_f25_guard_saved_ot1') }} °C and OT2
+                {{ states('input_number.heatpump_f25_guard_saved_ot2') }} °C. Set them
+                with the HC1 Room OT1 / OT2 number entities.
+
+automation:
+  - id: heatpump_f25_guard_detect
+    alias: "Heatpump F25 guard: count protective stops"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.heatpump_frequency
+        to: "0"
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.from_state is not none
+             and trigger.from_state.state not in ['0', 'unknown', 'unavailable'] }}
+      - condition: state
+        entity_id: input_boolean.heatpump_f25_guard
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.heatpump_f25_guard_paused
+        state: "off"
+    actions:
+      - delay: "00:01:30"
+      - condition: template
+        value_template: >-
+          {% set d = states.binary_sensor.heatpump_defrost %}
+          {% set t = states.binary_sensor.heatpump_tank_heating %}
+          {{ is_state('binary_sensor.heatpump_on', 'on')
+             and states('sensor.heatpump_heat_demand').startswith('dem. HC')
+             and states('sensor.heatpump_error_code') | trim == '---'
+             and d is not none and d.state == 'off'
+             and (now() - d.last_changed).total_seconds() > 900
+             and t is not none and t.state == 'off'
+             and (now() - t.last_changed).total_seconds() > 180 }}
+      - if: >-
+          {{ as_timestamp(now())
+             - as_timestamp(states('input_datetime.heatpump_f25_guard_last_stop'), 0) <= 1800 }}
+        then:
+          # Only plausible setpoints are saved; anything else is left alone.
+          - condition: template
+            value_template: >-
+              {{ 10 <= states('sensor.hc1_setpoint_roomot1') | float(0) <= 25
+                 and 10 <= states('sensor.hc1_setpoint_roomot2') | float(0) <= 25 }}
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.heatpump_f25_guard_saved_ot1
+            data:
+              value: "{{ states('sensor.hc1_setpoint_roomot1') | float }}"
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.heatpump_f25_guard_saved_ot2
+            data:
+              value: "{{ states('sensor.hc1_setpoint_roomot2') | float }}"
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.heatpump_f25_guard_pause_end
+            data:
+              timestamp: "{{ as_timestamp(now()) + 2700 }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.heatpump_f25_guard_paused
+          - action: number.set_value
+            continue_on_error: true
+            target:
+              entity_id: number.hc1_room_ot1
+            data:
+              value: "{{ states('input_number.heatpump_f25_guard_saved_ot1') | float - 3 }}"
+          - action: number.set_value
+            continue_on_error: true
+            target:
+              entity_id: number.hc1_room_ot2
+            data:
+              value: "{{ states('input_number.heatpump_f25_guard_saved_ot2') | float - 3 }}"
+          - action: notify.mobile_app_stefan_mobil
+            data:
+              title: "Heat pump F25 guard: pausing 45 min"
+              message: >-
+                Two protective stops within 30 minutes. HC1 setpoints lowered by
+                3 °C until {{ (now() + timedelta(minutes=45)).strftime('%H:%M') }} so
+                the compressor rests before F25 can latch.
+        else:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.heatpump_f25_guard_last_stop
+            data:
+              timestamp: "{{ as_timestamp(now()) }}"
+
+  - id: heatpump_f25_guard_end
+    alias: "Heatpump F25 guard: end the pause"
+    mode: single
+    triggers:
+      - trigger: time
+        at: input_datetime.heatpump_f25_guard_pause_end
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: input_boolean.heatpump_f25_guard
+        to: "off"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.heatpump_f25_guard_paused
+        state: "on"
+      - condition: template
+        value_template: >-
+          {{ trigger.platform == 'state'
+             or as_timestamp(now())
+                >= as_timestamp(states('input_datetime.heatpump_f25_guard_pause_end'), 0) - 5 }}
+    actions:
+      - action: script.heatpump_f25_guard_restore
