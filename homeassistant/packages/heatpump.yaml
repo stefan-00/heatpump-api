@@ -941,7 +941,7 @@ template:
             {{ this.state == 'on' }}
           {% endif %}
 
-      # The F25 guard (below) holds the HC1 setpoints 3 °C low for 45 minutes;
+      # The F25 guard (below) holds the HC1 setpoints 5 °C low for 45 minutes;
       # its restore script retries, and this catches a restore that still has
       # not happened 20 minutes after the pause should have ended.
       - name: "Heatpump F25 Guard Restore Overdue"
@@ -1158,9 +1158,13 @@ alert:
 # "dem. HC…" — with no defrost in the last 15 minutes and no tank changeover.
 # Stops come every 5–6 minutes in a bad spell, so the guard acts on the 2nd
 # within 30 minutes, leaving about 10 minutes before a 4th: it saves HC1's OT1
-# and OT2 room setpoints, lowers both by 3 °C (about 4,5 °C of flow, below the
-# buffer, so the demand drops and the compressor stays off), and restores them
-# 45 minutes later, by when the earlier stops have aged out of the window.
+# and OT2 room setpoints, lowers both by 5 °C (about 7–8 °C of flow, well below
+# the buffer, so the demand drops and the compressor stays off), and restores
+# them 45 minutes later, by when the earlier stops have aged out of the window.
+# 3 °C, as first built, held the demand off only 18 minutes on 2026-12-30 before
+# the buffer cooled below it and the compressor ran inside the pause. A
+# protective stop during a pause still counts: it extends the pause by another
+# 45 minutes from that stop, so the guard is never blind.
 # Replayed over 2026-12-25/26 it would have paused 13 times, each 6–37 minutes
 # before one of the seven latches. Only OT1 and OT2 are lowered because the HC1
 # timer uses only those; extend it if the timer ever uses OT3/OT4 or NO.
@@ -1283,9 +1287,6 @@ automation:
       - condition: state
         entity_id: input_boolean.heatpump_f25_guard
         state: "on"
-      - condition: state
-        entity_id: input_boolean.heatpump_f25_guard_paused
-        state: "off"
     actions:
       - delay: "00:01:30"
       - condition: template
@@ -1299,6 +1300,20 @@ automation:
              and (now() - d.last_changed).total_seconds() > 900
              and t is not none and t.state == 'off'
              and (now() - t.last_changed).total_seconds() > 180 }}
+      - if: "{{ is_state('input_boolean.heatpump_f25_guard_paused', 'on') }}"
+        then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.heatpump_f25_guard_pause_end
+            data:
+              timestamp: "{{ as_timestamp(now()) + 2700 }}"
+          - action: notify.mobile_app_stefan_mobil
+            data:
+              title: "Heat pump F25 guard: pause extended"
+              message: >-
+                A protective stop during the pause. HC1 setpoints stay lowered until
+                {{ (now() + timedelta(minutes=45)).strftime('%H:%M') }}.
+          - stop: "Pause extended"
       - if: >-
           {{ as_timestamp(now())
              - as_timestamp(states('input_datetime.heatpump_f25_guard_last_stop'), 0) <= 1800 }}
@@ -1331,19 +1346,19 @@ automation:
             target:
               entity_id: number.hc1_room_ot1
             data:
-              value: "{{ states('input_number.heatpump_f25_guard_saved_ot1') | float - 3 }}"
+              value: "{{ states('input_number.heatpump_f25_guard_saved_ot1') | float - 5 }}"
           - action: number.set_value
             continue_on_error: true
             target:
               entity_id: number.hc1_room_ot2
             data:
-              value: "{{ states('input_number.heatpump_f25_guard_saved_ot2') | float - 3 }}"
+              value: "{{ states('input_number.heatpump_f25_guard_saved_ot2') | float - 5 }}"
           - action: notify.mobile_app_stefan_mobil
             data:
               title: "Heat pump F25 guard: pausing 45 min"
               message: >-
                 Two protective stops within 30 minutes. HC1 setpoints lowered by
-                3 °C until {{ (now() + timedelta(minutes=45)).strftime('%H:%M') }} so
+                5 °C until {{ (now() + timedelta(minutes=45)).strftime('%H:%M') }} so
                 the compressor rests before F25 can latch.
         else:
           - action: input_datetime.set_datetime
