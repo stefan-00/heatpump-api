@@ -1,9 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Release the session on shutdown and before re-authentication
-The service SHALL release its session by sending `GET /leave.rsp?sessionid=SID` (a) on shutdown, (b) before establishing a new session during re-authentication, and (c) for a `sessionid` obtained from `GET /` whose login then fails. Logout SHALL be best-effort: a failed `/leave.rsp` request SHALL be logged and ignored, and SHALL never prevent shutdown or re-authentication from proceeding.
-
-The HPM session pool holds about two sessions. An unreleased session occupies its slot until an idle timeout of roughly 75 minutes (observed 2026-12-26), and a session that keeps being used, such as an open web-UI tab reloading every 10 s, never times out.
+The service SHALL release its session by sending `GET /leave.rsp?sessionid=SID` (a) on shutdown and (b) before establishing a new session during re-authentication. Logout SHALL be best-effort: a failed `/leave.rsp` request SHALL be logged and ignored, and SHALL never prevent shutdown or re-authentication from proceeding.
 
 #### Scenario: Session released on shutdown
 - **WHEN** the service shuts down while holding an active session
@@ -13,15 +11,20 @@ The HPM session pool holds about two sessions. An unreleased session occupies it
 - **WHEN** the service re-authenticates while still holding a (possibly stale) `sessionid`
 - **THEN** it first logs that session out via `/leave.rsp`, clears the stored id, and then performs the two-step login, so re-authentication does not strand a slot
 
-#### Scenario: Failed login releases the half-established session
-- **WHEN** `GET /` returns a `sessionid` but the `POST /getlogin.rsp` that follows fails, by a transport error or a rejection
-- **THEN** the service sends `GET /leave.rsp` for that `sessionid` before reporting the failure
-
 #### Scenario: Logout failure does not block shutdown or re-auth
 - **WHEN** the `/leave.rsp` request itself fails (e.g. the device is unreachable)
 - **THEN** the service logs a warning and proceeds with shutdown or re-authentication regardless
 
 ## ADDED Requirements
+
+### Requirement: Release a half-established session when login fails
+The service SHALL send `GET /leave.rsp` for a `sessionid` obtained from `GET /` whose login then fails, before reporting the failure.
+
+The pool holds about two sessions. An unreleased one keeps its slot until a ~75-minute idle timeout (observed 2026-12-26), or indefinitely while in use, as with a web-UI tab reloading every 10 s.
+
+#### Scenario: Failed login releases the half-established session
+- **WHEN** `GET /` returns a `sessionid` but the `POST /getlogin.rsp` that follows fails, by a transport error or a rejection
+- **THEN** the service sends `GET /leave.rsp` for that `sessionid` before reporting the failure
 
 ### Requirement: Recognise a full session pool
 The service SHALL treat a `GET /` that redirects to `sorry.rsp` as a full session pool and fail the request with HTTP 503 and a detail beginning `HPM session pool full`. A full pool SHALL NOT count as a transport failure toward the circuit breaker.
