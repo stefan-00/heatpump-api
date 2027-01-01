@@ -1367,6 +1367,40 @@ automation:
             data:
               timestamp: "{{ as_timestamp(now()) }}"
 
+  # TEMPORARY (2027-01-01): tells the phone when a defrost starts and ends, so
+  # the coil can be inspected right after one — is the bottom clear, does the
+  # meltwater drain, is ice gathering at the fan. Remove once that is known.
+  - id: heatpump_defrost_peek
+    alias: "Heatpump: defrost notifications (temporary)"
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.heatpump_defrost
+        from: "off"
+        to: "on"
+        id: start
+      - trigger: state
+        entity_id: binary_sensor.heatpump_defrost
+        from: "on"
+        to: "off"
+        id: end
+    actions:
+      - action: notify.mobile_app_stefan_mobil
+        data:
+          title: >-
+            {{ 'Heat pump: defrost started' if trigger.id == 'start'
+               else 'Heat pump: defrost finished' }}
+          message: >-
+            {% if trigger.id == 'start' -%}
+            {{ now().strftime('%H:%M') }}, {{ states('sensor.heatpump_outdoor_temperature') }} °C
+            outdoors. It usually takes 5–10 minutes; the fan stops meanwhile.
+            {%- else -%}
+            {{ now().strftime('%H:%M') }}, after
+            {{ ((now() - trigger.from_state.last_changed).total_seconds() / 60) | round(0) | int }}
+            min. Look now: is the bottom of the coil clear, does the water run out of
+            the base plate, any ice at the fan?
+            {%- endif %}
+
   - id: heatpump_f25_guard_end
     alias: "Heatpump F25 guard: end the pause"
     mode: single
